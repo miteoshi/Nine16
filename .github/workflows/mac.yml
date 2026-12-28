@@ -1,0 +1,45 @@
+# Builds the Mac DMGs on a real Mac, installs one and checks that it works.
+# Runs for version tags, or by hand: Actions > Mac DMG > Run workflow.
+name: Mac DMG
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/mac.yml]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx electron-builder --mac dmg --arm64 --x64
+      - name: Install from the DMG and check the signature
+        run: |
+          hdiutil attach dist/Nine16-mac-arm64.dmg -mountpoint /tmp/nine16 -nobrowse
+          cp -R /tmp/nine16/Nine16.app /Applications/
+          hdiutil detach /tmp/nine16
+          hdiutil verify dist/Nine16-mac-x64.dmg
+          codesign --verify --deep --strict --verbose=2 /Applications/Nine16.app
+      - name: Open the app and make a video
+        run: |
+          /Applications/Nine16.app/Contents/Resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg -v error -f lavfi -i "sine=f=110:d=6,tremolo=f=2:d=0.9" "$RUNNER_TEMP/Test track.wav"
+          node test/packaged.js
+        env:
+          NINE16_APP: /Applications/Nine16.app/Contents/MacOS/Nine16
+          NINE16_TRACK: ${{ runner.temp }}/Test track.wav
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nine16-mac-dmg
+          path: dist/*.dmg
+          if-no-files-found: error

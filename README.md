@@ -6,7 +6,7 @@ Records your screen, or turns a track into a visual that follows the sound, at I
 
 **Windows:** run `Nine16-Setup.exe`. Windows may show "Windows protected your PC" because the app isn't signed with a paid certificate. Choose **More info**, then **Run anyway**.
 
-**Mac:** unzip the file for your Mac (`arm64` for M-series, `x64` for Intel) and move Nine16 to Applications. The first time you open it, macOS blocks it. Go to **System Settings > Privacy & Security** and choose **Open Anyway**. Then allow Nine16 under **Screen & System Audio Recording** and reopen it. Computer sound needs macOS 14.2 or later.
+**Mac:** open the DMG for your Mac (`arm64` for M-series, `x64` for Intel) and drag Nine16 onto Applications. The first time you open it, macOS blocks it because the app isn't signed with a paid certificate. Go to **System Settings > Privacy & Security** and choose **Open Anyway**. Then allow Nine16 under **Screen & System Audio Recording** and reopen it. Needs macOS 13 or later, and 14.2 or later to record computer sound.
 
 ## Connect Instagram (once)
 
