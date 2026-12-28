@@ -1,0 +1,71 @@
+{
+  "name": "nine16",
+  "productName": "Nine16",
+  "version": "1.0.0",
+  "description": "Record your screen or turn audio into a visual, sized for Instagram Reels.",
+  "author": "Piyush",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "src/main/main.js",
+  "dependencies": {
+    "ffmpeg-static": "^5.3.0"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "playwright-core": "^1.66.1"
+  },
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win --x64",
+    "dist:mac": "electron-builder --mac --x64 --arm64",
+    "test": "test/run.sh"
+  },
+  "build": {
+    "appId": "com.prodyush.nine16",
+    "productName": "Nine16",
+    "electronLanguages": [
+      "en-US",
+      "en"
+    ],
+    "files": [
+      "src/**/*",
+      "package.json",
+      "!node_modules/ffmpeg-static/{example.js,types}"
+    ],
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/ffmpeg*"
+    ],
+    "beforePack": "build/ffmpeg.js",
+    "afterPack": "build/sign-mac.js",
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "artifactName": "Nine16-${os}-${arch}.${ext}",
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Nine16-Setup.${ext}"
+    },
+    "mac": {
+      "target": [
+        "zip"
+      ],
+      "category": "public.app-category.video",
+      "identity": null,
+      "minimumSystemVersion": "13.0",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Nine16 records your microphone when you turn Microphone on.",
+        "NSAudioCaptureUsageDescription": "Nine16 records the sound your computer is playing.",
+        "NSScreenCaptureUsageDescription": "Nine16 records the screen or window you pick."
+      }
+    },
+    "publish": null
+  }
+}

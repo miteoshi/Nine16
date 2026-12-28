@@ -1,0 +1,14 @@
+// Records a flash and a beep made at the same instant, then compares them in the saved file.
+const {_electron}=require('playwright-core'),path=require('path'),fs=require('fs'),{execFileSync}=require('child_process'),FF=require('ffmpeg-static')
+;(async()=>{const HOME='/tmp/t/home3';fs.rmSync(HOME,{recursive:true,force:true});fs.mkdirSync(HOME+'/.config',{recursive:true});const env={...process.env,HOME,XDG_CONFIG_HOME:HOME+'/.config'};delete env.NODE_OPTIONS
+const app=await _electron.launch({args:['--no-sandbox','--enable-unsafe-swiftshader','--password-store=basic','.'],env,cwd:path.join(__dirname,'..')});const page=await app.firstWindow();await page.waitForSelector('.source')
+await page.evaluate(([resize,odd])=>{navigator.mediaDevices.getDisplayMedia=async()=>{const c=document.createElement('canvas');c.width=odd?1283:1280;c.height=odd?721:720;const x=c.getContext('2d');const a=new AudioContext({sampleRate:48000,latencyHint:'interactive'});await a.resume();const d=a.createMediaStreamDestination();const t0=a.currentTime+.5
+for(let i=0;i<40;i++){const o=a.createOscillator(),g=a.createGain();o.frequency.value=1000;g.gain.value=.6;o.connect(g).connect(d);o.start(t0+i);o.stop(t0+i+.1)}
+let n=0;setInterval(()=>{const p=a.currentTime-t0;const on=p>=0&&p%1<.1;if(resize&&++n===700){c.width=900;c.height=700}x.fillStyle=on?'#fff':'#000';x.fillRect(0,0,c.width,c.height);x.fillStyle='#222';x.fillRect(0,0,(performance.now()/10)%50,9)},8)
+const s=c.captureStream(30);s.addTrack(d.stream.getAudioTracks()[0]);return s}},[process.argv[2]==='resize',process.argv[2]==='odd'])
+await page.click('.source');await page.waitForTimeout(800);await page.click('#record');await page.waitForTimeout(9000);const pill=app.windows().find(w=>w!==page);await pill.click('#stop');await page.waitForFunction(()=>document.body.dataset.phase==='edit',null,{timeout:60000})
+await page.fill('#start-time','0:01.3');await page.press('#start-time','Enter');await page.click('#save');await page.waitForFunction(()=>/Saved/.test(document.getElementById('message').textContent),null,{timeout:120000})
+const f=path.join(HOME,fs.readdirSync(HOME).find(f=>f.endsWith('.mp4')));fs.copyFileSync(f,'/tmp/t/sync.mp4')
+const v=execFileSync(FF,['-v','error','-i',f,'-vf','crop=200:200:400:900,scale=1:1','-pix_fmt','gray','-f','rawvideo','pipe:1'],{maxBuffer:1e9}),a=execFileSync(FF,['-v','error','-i',f,'-ac','1','-ar','8000','-f','s16le','pipe:1'],{maxBuffer:1e9})
+const vt=[],at=[];for(let i=1;i<v.length;i++)if(v[i]>120&&v[i-1]<=120)vt.push(i/30);let q=1e9;for(let i=0;i<a.length/2;i++){if(Math.abs(a.readInt16LE(i*2))>2500){if(q>800)at.push(i/8000);q=0}else q++}
+const d=vt.map(t=>at.reduce((b,x)=>Math.abs(x-t)<Math.abs(b)?x-t:b,9)*1000);console.log('flashes',vt.length,'beeps',at.length,'audio minus video ms:',d.map(x=>x.toFixed(0)).join(' '));await app.close();process.exit()})().catch(e=>{console.log(e);process.exit(1)})

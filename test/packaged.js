@@ -1,0 +1,7 @@
+// The packaged app: import audio, save a video, quit cleanly.
+const {_electron}=require('playwright-core'),fs=require('fs'),path=require('path'),{spawnSync}=require('child_process')
+;(async()=>{const HOME='/tmp/t/home 4 ü';fs.rmSync(HOME,{recursive:true,force:true});fs.mkdirSync(HOME+'/.config',{recursive:true});const env={...process.env,HOME,XDG_CONFIG_HOME:HOME+'/.config',TMPDIR:HOME};delete env.NODE_OPTIONS
+const app=await _electron.launch({executablePath:path.join(__dirname,'../dist/linux-unpacked/nine16'),args:['--no-sandbox','--enable-unsafe-swiftshader'],env});const p=await app.firstWindow();await p.waitForSelector('.source')
+console.log('packaged',await app.evaluate(({app})=>app.isPackaged+' '+app.getName()));await app.evaluate(({dialog},f)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[f]})},'/tmp/t/130 Silent Voice.wav')
+await p.click('#tab-audio');await p.click('#open-audio');await p.waitForFunction(()=>document.body.dataset.phase==='edit');await p.fill('#end-time','1.5');await p.press('#end-time','Enter');await p.click('[data-group=shader]');await p.waitForTimeout(1200);await p.screenshot({path:'/tmp/t/ui-packaged.png'});await p.click('#save')
+await p.waitForFunction(()=>/Saved|failed|couldn/.test(document.getElementById('message').textContent),null,{timeout:90000});console.log(await p.textContent('#message'));const f=fs.readdirSync(HOME).find(f=>f.endsWith('.mp4'));console.log(f,fs.statSync(path.join(HOME,f)).size);await app.close();process.exit()})().catch(e=>{console.log(e);process.exit(1)})

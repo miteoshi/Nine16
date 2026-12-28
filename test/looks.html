@@ -1,0 +1,12 @@
+<!doctype html><style>@font-face{font-family:'DM Mono';src:url(../src/renderer/fonts/dm-mono-latin-400-normal.woff2)}</style><canvas id=c></canvas>
+<script type=module>
+import {analyse} from '../src/renderer/analysis.js'
+import {Painter,LOOKS,fontsReady} from '../src/renderer/visuals.js'
+window.sheet=async(b64,times,ids,w=270)=>{await fontsReady();const raw=Uint8Array.from(atob(b64),c=>c.charCodeAt(0));const samples=new Float32Array(raw.buffer);
+const t0=performance.now();const features=await analyse(samples);const ta=performance.now()-t0
+const h=w*16/9;const list=ids?LOOKS.filter(l=>ids.includes(l.id)):LOOKS;const cells=list.flatMap(l=>times.map(t=>[l,t]));const cols=ids?times.length:8
+const c=document.getElementById('c');c.width=cols*w;c.height=Math.ceil(cells.length/cols)*h;const x=c.getContext('2d');const p=new Painter(w,h)
+cells.forEach(([l,t],i)=>{p.draw(l,{features,samples,start:0,end:samples.length/24000,caption:'130 Silent Voice'},t);x.drawImage(p.canvas,(i%cols)*w,Math.floor(i/cols)*h)})
+return {ta,url:c.toDataURL('image/png')}}
+window.ready=true
+</script>
