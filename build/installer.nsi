@@ -11,10 +11,10 @@ RequestExecutionLevel user
 ShowInstDetails nevershow
 AutoCloseWindow true
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Nine16"
-VIProductVersion "1.0.0.0"
+VIProductVersion "2.1.0.0"
 VIAddVersionKey "ProductName" "Nine16"
 VIAddVersionKey "FileDescription" "Nine16 Setup"
-VIAddVersionKey "FileVersion" "1.0.0"
+VIAddVersionKey "FileVersion" "2.1.0"
 VIAddVersionKey "LegalCopyright" "Piyush"
 
 Page instfiles
@@ -34,7 +34,7 @@ Section
   CreateShortcut "$SMPROGRAMS\Nine16.lnk" "$INSTDIR\Nine16.exe"
   CreateShortcut "$DESKTOP\Nine16.lnk" "$INSTDIR\Nine16.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "Nine16"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "1.0.0"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "2.1.0"
   WriteRegStr HKCU "${KEY}" "Publisher" "Piyush"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\Nine16.exe"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'

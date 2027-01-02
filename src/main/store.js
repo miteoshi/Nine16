@@ -4,7 +4,7 @@ const fs = require('fs')
 const path = require('path')
 
 const file = () => path.join(app.getPath('userData'), 'settings.json')
-const SECRET = new Set(['instagram', 'giphyKey'])
+const SECRET = new Set(['instagram', 'youtube', 'giphyKey'])
 
 function readAll() {
   try {

@@ -1,8 +1,8 @@
 'use strict'
 const { app, net, shell } = require('electron')
-const http = require('http')
 const crypto = require('crypto')
 const fs = require('fs/promises')
+const login = require('./login')
 const store = require('./store')
 
 const VERSION = 'v26.0'
@@ -10,8 +10,7 @@ const test = !app.isPackaged && process.env.NINE16_META
 const GRAPH = test || 'https://graph.facebook.com'
 const UPLOAD = test || 'https://rupload.facebook.com'
 const DIALOG = test || 'https://www.facebook.com'
-const PORT = 8917
-const REDIRECT = `http://localhost:${PORT}/`
+const REDIRECT = `http://localhost:${login.PORT}/`
 const SCOPES = ['instagram_basic', 'instagram_content_publish', 'pages_show_list', 'pages_read_engagement']
 const POLL_MS = test ? 50 : 4000
 
@@ -60,48 +59,7 @@ function disconnect() {
   if (saved) store.set('instagram', { appId: saved.appId, appSecret: saved.appSecret })
 }
 
-let cancelLogin = null
-
-function cancelConnect() {
-  if (cancelLogin) cancelLogin()
-}
-
-function waitForCode(state, onReady) {
-  return new Promise((resolve, reject) => {
-    const page = (text) => `<!doctype html><meta charset="utf-8"><title>Nine16</title><body style="font:18px system-ui;padding:15vh 10vw;color:#14171a;background:#dfe2e4"><p>${text}</p>`
-    const server = http.createServer((request, response) => {
-      const url = new URL(request.url, REDIRECT)
-      if (url.pathname !== '/' || (!url.searchParams.has('code') && !url.searchParams.has('error'))) {
-        response.writeHead(404).end()
-        return
-      }
-      const valid = url.searchParams.get('state') === state
-      const code = valid && url.searchParams.get('code')
-      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', Connection: 'close' })
-      response.end(page(code ? 'Connected. You can close this tab and go back to Nine16.' : 'Instagram wasn’t connected. Go back to Nine16 and try again.'))
-      if (code) finish(resolve, code)
-      else finish(reject, new Error('Instagram wasn’t connected. Try again and allow every permission.'))
-    })
-    const timer = setTimeout(() => finish(reject, new Error('The login timed out. Try again.')), 5 * 60 * 1000)
-    function finish(settle, value) {
-      clearTimeout(timer)
-      cancelLogin = null
-      server.close()
-      server.closeAllConnections?.()
-      settle(value)
-    }
-    cancelLogin = () => {
-      const error = new Error('Cancelled')
-      error.cancelled = true
-      finish(reject, error)
-    }
-    server.once('error', () => finish(reject, new Error(`Port ${PORT} is in use by another program. Close it and try again.`)))
-    server.listen(PORT, '127.0.0.1', onReady)
-  })
-}
-
 async function connect({ appId, appSecret }) {
-  cancelConnect()
   const saved = store.get('instagram') || {}
   appId = String(appId || saved.appId || '').trim()
   appSecret = String(appSecret || (appId === saved.appId && saved.appSecret) || '').trim()
@@ -112,7 +70,7 @@ async function connect({ appId, appSecret }) {
   const dialog = `${DIALOG}/${VERSION}/dialog/oauth?` + new URLSearchParams({
     client_id: appId, redirect_uri: REDIRECT, state, response_type: 'code', scope: SCOPES.join(',')
   })
-  const code = await waitForCode(state, () => shell.openExternal(dialog))
+  const code = await login.waitForCode('Instagram', state, () => shell.openExternal(dialog))
   const short = await graph('oauth/access_token', { params: { client_id: appId, client_secret: appSecret, redirect_uri: REDIRECT, code } })
   const long = await graph('oauth/access_token', {
     params: { grant_type: 'fb_exchange_token', client_id: appId, client_secret: appSecret, fb_exchange_token: short.access_token }
@@ -214,4 +172,4 @@ async function upload(containerId, bytes, token, signal) {
   throw new Error(`The upload to Instagram failed: ${failure}. Try again, or save the video instead.`)
 }
 
-module.exports = { account, savedApp, connect, cancelConnect, disconnect, post }
+module.exports = { account, savedApp, connect, disconnect, post }

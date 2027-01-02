@@ -13,7 +13,7 @@
       <canvas id="backdrop" width="54" height="96"></canvas>
       <video id="media" playsinline></video>
       <canvas id="visual" width="540" height="960"></canvas>
-      <div id="overlays"></div>
+      <div id="overlays"><div id="face" aria-label="Camera. Arrow keys move it, plus and minus resize it." hidden><video id="camera" muted playsinline></video></div></div>
       <div id="shade"></div>
       <p id="hint"></p>
     </div>
@@ -28,6 +28,7 @@
       <button class="quiet edit-only" id="again">Start over</button>
       <div class="corner">
         <button class="quiet" id="account">Connect Instagram</button>
+        <button class="quiet" id="yt-account">Connect YouTube</button>
         <button class="theme" id="theme" aria-label="Switch between light and dark" title="Switch between light and dark"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 1.8a6.2 6.2 0 0 1 0 12.4z"/></svg></button>
       </div>
     </header>
@@ -40,6 +41,14 @@
           <label class="row"><span>Computer sound</span><input type="checkbox" class="switch" id="system" checked></label>
           <label class="row"><span>Microphone</span><input type="checkbox" class="switch" id="mic"></label>
           <label class="row" id="mic-row" hidden><span>Input</span><select id="mic-device"></select></label>
+          <label class="row"><span>Camera</span><input type="checkbox" class="switch" id="cam"></label>
+          <label class="row" id="cam-row" hidden><span>Camera input</span><select id="cam-device"></select></label>
+          <div class="row" id="cam-layout" hidden><span>Layout</span>
+            <div class="tabs small" role="radiogroup" aria-label="Camera layout">
+              <button role="radio" data-layout="split">Split</button>
+              <button role="radio" data-layout="corner">Corner</button>
+            </div>
+          </div>
         </div>
         <p class="note" id="echo" hidden>Wear headphones, so the microphone doesn’t pick up the computer’s sound.</p>
       </div>
@@ -50,6 +59,12 @@
 
       <div class="edit-only stack">
         <div class="audio-only stack">
+          <div class="row size"><span>Size</span>
+            <div class="tabs small" role="radiogroup" aria-label="Video size">
+              <button role="radio" data-format="reel" aria-checked="true">Reel 9:16</button>
+              <button role="radio" data-format="youtube" aria-checked="false">YouTube 16:9</button>
+            </div>
+          </div>
           <label class="field"><span>Text on the video</span><input id="caption" maxlength="40" autocomplete="off"></label>
           <div class="tabs" id="groups" role="tablist" aria-label="Visual style"></div>
           <div class="looks" id="looks" role="radiogroup" aria-label="Visual"></div>
@@ -59,6 +74,13 @@
             <div class="tabs small" role="radiogroup" aria-label="Framing">
               <button role="radio" id="fill" aria-checked="true">Fill</button>
               <button role="radio" id="fit" aria-checked="false">Fit</button>
+            </div>
+          </div>
+          <div class="row" id="edit-layout" hidden><span>Camera</span>
+            <div class="tabs small" role="radiogroup" aria-label="Camera layout">
+              <button role="radio" data-layout="split">Split</button>
+              <button role="radio" data-layout="corner">Corner</button>
+              <button role="radio" data-layout="off">Off</button>
             </div>
           </div>
         </div>
@@ -78,6 +100,7 @@
       <div class="actions edit-only" id="exports">
         <button class="primary" id="save">Save to Downloads</button>
         <button class="secondary" id="post">Post to Instagram</button>
+        <button class="secondary" id="upload">Upload to YouTube</button>
       </div>
       <div class="actions" id="cancel-row" hidden><button class="secondary" id="cancel">Cancel</button></div>
     </footer>
@@ -125,11 +148,28 @@
   </form>
 </dialog>
 
+<dialog id="yt-dialog" aria-labelledby="yt-title">
+  <h2 id="yt-title">Connect YouTube</h2>
+  <form id="yt-form" class="stack">
+    <ol>
+      <li>Create a free project in <button type="button" class="link" id="open-google">Google Cloud</button> and turn on YouTube Data API v3.</li>
+      <li>Set up the login screen as External, then publish it. If you leave it in Testing, you’ll have to connect again every 7 days.</li>
+      <li>Create an OAuth client of the type Desktop app, and copy its Client ID and Client secret.</li>
+    </ol>
+    <label class="field"><span>Client ID</span><input id="yt-id" autocomplete="off" spellcheck="false"></label>
+    <label class="field"><span>Client secret</span><input id="yt-secret" type="password" autocomplete="off" spellcheck="false"></label>
+    <p class="note">Both stay encrypted on this computer.</p>
+    <p class="error" id="yt-message" role="status"></p>
+    <div class="actions"><button class="primary" id="yt-go">Connect in browser</button><button type="button" class="secondary" data-close>Close</button></div>
+  </form>
+</dialog>
+
 <dialog id="post-dialog" aria-labelledby="post-title">
   <h2 id="post-title">Post to Instagram</h2>
   <form id="post-form" class="stack">
     <label class="field"><span>Title</span><input id="title" maxlength="100" autocomplete="off"></label>
     <label class="field"><span>Description</span><textarea id="description" rows="6"></textarea></label>
+    <label class="field" id="visibility-field"><span>Who can see it</span><select id="visibility"><option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option></select></label>
     <p class="note" id="post-note"></p>
     <p class="error" id="post-message" role="status"></p>
     <div class="actions"><button class="primary" id="post-go">Post now</button><button type="button" class="secondary" data-close>Close</button></div>

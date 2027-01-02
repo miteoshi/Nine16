@@ -8,6 +8,8 @@ const ff = require('./ffmpeg')
 const store = require('./store')
 const gifs = require('./gifs')
 const instagram = require('./instagram')
+const youtube = require('./youtube')
+const login = require('./login')
 
 const MAX_SECONDS = 15 * 60 // Instagram's limit for a Reel
 const isMac = process.platform === 'darwin'
@@ -18,7 +20,7 @@ let pill = null
 let dir = null // Working files, removed on quit
 let listed = new Map() // Sources shown to the user, by id
 let chosen = null // { id, systemAudio } for the next capture request
-let recording = null // { stream, file }
+let recording = null // { files: { screen, camera? }, error }
 let job = null // The running export
 
 if (!app.requestSingleInstanceLock()) app.quit()
@@ -156,39 +158,60 @@ handle('mic-access', async () => {
   return systemPreferences.askForMediaAccess('microphone')
 })
 
+handle('camera-access', async () => {
+  if (!isMac) return true
+  return systemPreferences.askForMediaAccess('camera')
+})
+
 // While the live preview shows the screen, keep this window out of it.
 handle('capturing', (on) => win.setContentProtection(Boolean(on)))
 
-handle('record-start', async () => {
+handle('record-start', async (withCamera) => {
   if (recording) throw new Error('A recording is already running.')
-  const file = path.join(dir, `capture-${Date.now()}.mkv`)
-  const stream = fs.createWriteStream(file)
-  await new Promise((resolve, reject) => stream.once('open', resolve).once('error', reject))
-  const current = { stream, file, error: null }
-  stream.on('error', (error) => {
-    current.error = error
-    send('stop-requested')
-  })
+  const current = { files: {}, error: null }
+  for (const kind of withCamera ? ['screen', 'camera'] : ['screen']) {
+    const file = path.join(dir, `${kind}-${Date.now()}.mkv`)
+    const stream = fs.createWriteStream(file)
+    await new Promise((resolve, reject) => stream.once('open', resolve).once('error', reject))
+    stream.on('error', (error) => {
+      current.error = error
+      send('stop-requested')
+    })
+    current.files[kind] = { stream, file }
+  }
   recording = current
   openPill()
   win.minimize()
 })
 
-handle('record-chunk', (bytes) => new Promise((resolve, reject) => {
-  if (!recording) return reject(new Error('No recording is running.'))
+handle('record-chunk', (kind, bytes) => new Promise((resolve, reject) => {
+  const target = recording?.files[kind]
+  if (!target) return reject(new Error('No recording is running.'))
   if (recording.error) return reject(recording.error)
-  recording.stream.write(Buffer.from(bytes), (error) => (error ? reject(error) : resolve()))
+  target.stream.write(Buffer.from(bytes), (error) => (error ? reject(error) : resolve()))
 }))
+
+const closeFiles = ({ files }) => Promise.all(Object.values(files).map(({ stream }) => new Promise((resolve) => stream.end(resolve))))
 
 handle('record-stop', async (resized) => {
   if (!recording) throw new Error('No recording is running.')
-  const { stream, file, error } = recording
+  const done = recording
   recording = null
   restoreWindow()
-  await new Promise((resolve) => stream.end(resolve))
+  await closeFiles(done)
+  const { error, files } = done
   if (error) throw new Error(error.code === 'ENOSPC' ? 'The disk filled up, so the recording stopped.' : `The recording couldn’t be written: ${error.message}`)
   const target = await fsp.mkdtemp(path.join(dir, 'clip-'))
-  return describe('screen', await ff.finishRecording(file, target, Boolean(resized)))
+  const media = await ff.finishRecording(files.screen.file, target, Boolean(resized))
+  if (files.camera) {
+    try {
+      media.camera = await ff.finishCamera(files.camera.file, target)
+    } catch (problem) {
+      console.error('camera', problem) // The screen recording is still good.
+      media.cameraLost = true
+    }
+  }
+  return describe('screen', media)
 })
 
 handle('record-abort', async () => {
@@ -196,8 +219,8 @@ handle('record-abort', async () => {
   recording = null
   restoreWindow()
   if (!open) return
-  await new Promise((resolve) => open.stream.end(resolve))
-  await fsp.rm(open.file, { force: true })
+  await closeFiles(open)
+  for (const { file } of Object.values(open.files)) await fsp.rm(file, { force: true })
 })
 
 // ---- Media ----
@@ -211,7 +234,7 @@ async function describe(kind, media) {
   return {
     kind, duration: media.duration, shortened: Boolean(media.shortened), name: media.name,
     url: pathToFileURL(media.video || media.audio).href,
-    audioUrl: pathToFileURL(media.audio).href,
+    cameraUrl: media.camera ? pathToFileURL(media.camera).href : null, cameraLost: Boolean(media.cameraLost),
     samples: await ff.decodeMono(media.audio)
   }
 }
@@ -271,8 +294,14 @@ function clean(options) {
     fadeIn *= scale
     fadeOut *= scale
   }
+  const camera = options.camera || {}
+  const wide = clip.kind === 'audio' && options.format === 'youtube'
   return {
-    ...clip, start, duration, fadeIn, fadeOut,
+    ...clip, start, duration, fadeIn, fadeOut, wide,
+    layout: clip.camera && ['split', 'corner'].includes(camera.layout) ? {
+      mode: camera.layout, px: num(camera.px, 0, 1), py: num(camera.py, 0, 1),
+      x: num(camera.x, -2, 2), y: num(camera.y, -2, 2), w: num(camera.w, 0.01, 1), h: num(camera.h, 0.01, 1)
+    } : null,
     frame: { mode: options.frame?.mode === 'fit' ? 'fit' : 'fill', x: num(options.frame?.x ?? 0.5, 0, 1), y: num(options.frame?.y ?? 0.5, 0, 1) },
     gifs: (options.gifs || []).filter((gif) => placed.has(gif.file)).map((gif) => ({
       file: gif.file, x: num(gif.x, -2, 2), y: num(gif.y, -2, 2), w: num(gif.w, 0.01, 3), h: num(gif.h, 0.01, 3)
@@ -287,6 +316,7 @@ function clean(options) {
 handle('export-start', async (options, purpose) => {
   if (job) throw new Error('Another export is still running.')
   const settings = clean(options)
+  if (purpose === 'post' && settings.wide) throw new Error('Switch the size to Reel to post on Instagram.')
   if (purpose === 'post' && settings.duration < 3) throw new Error('Instagram needs Reels to be at least 3 seconds long.')
   const current = { abort: new AbortController(), child: null, output: path.join(dir, `export-${Date.now()}.mp4`), done: null, purpose }
   job = current
@@ -294,7 +324,7 @@ handle('export-start', async (options, purpose) => {
     settings.level = ff.levelFilter(settings.kind, await ff.measure(settings.audio, settings.start, settings.duration))
     if (current.abort.signal.aborted) throw Object.assign(new Error('Cancelled'), { cancelled: true })
     // 128 kbps is Instagram's documented audio limit for uploads through its API.
-    settings.audioBitrate = purpose === 'post' ? 128 : 320
+    settings.audioBitrate = purpose === 'post' ? 128 : settings.wide ? 384 : 320
     const args = ff.exportArgs(settings, current.output)
     const audioMode = settings.kind === 'audio'
     const ready = new Promise((resolve) => {
@@ -336,9 +366,8 @@ handle('export-finish', async (details) => {
   try {
     current.child?.stdin?.end()
     await current.done
-    if (current.purpose === 'post') {
-      return await instagram.post(current.output, details, (stage) => send('stage', stage), current.abort.signal)
-    }
+    const service = { post: instagram, youtube }[current.purpose]
+    if (service) return await service.post(current.output, details, (stage, share) => send('stage', { stage, share }), current.abort.signal)
     return { file: await saveToDownloads(current.output) }
   } finally {
     await fsp.rm(current.output, { force: true }).catch(() => {})
@@ -374,23 +403,26 @@ async function saveToDownloads(file) {
 
 handle('show-file', (file) => shell.showItemInFolder(String(file)))
 
-// ---- Instagram ----
+// ---- Instagram and YouTube ----
 
-handle('ig-account', () => ({ account: instagram.account(), app: instagram.savedApp() }))
-handle('ig-connect', async (details) => {
-  const account = await instagram.connect(details || {})
-  restoreWindow()
-  return account
-})
-handle('ig-cancel', () => instagram.cancelConnect())
-handle('ig-disconnect', () => instagram.disconnect())
+for (const [name, service] of [['ig', instagram], ['yt', youtube]]) {
+  handle(`${name}-account`, () => ({ account: service.account(), app: service.savedApp() }))
+  handle(`${name}-connect`, async (details) => {
+    const account = await service.connect(details || {})
+    restoreWindow()
+    return account
+  })
+  handle(`${name}-disconnect`, () => service.disconnect())
+}
+handle('cancel-connect', () => login.cancel())
 
 const LINKS = {
+  google: 'https://console.cloud.google.com/apis/library/youtube.googleapis.com',
   meta: 'https://developers.facebook.com/apps/',
   giphy: 'https://developers.giphy.com/dashboard/'
 }
 handle('open-link', (name) => {
-  const target = LINKS[name] || (/^https:\/\/www\.instagram\.com\//.test(name) ? name : null)
+  const target = LINKS[name] || (/^https:\/\/www\.(instagram|youtube)\.com\//.test(name) ? name : null)
   if (target) return shell.openExternal(target)
 })
 

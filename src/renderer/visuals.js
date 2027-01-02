@@ -3,8 +3,17 @@
 
 import { at, bandAt, peaks, BANDS } from './analysis.js'
 
-const W = 1080
-const H = 1920
+export const FORMATS = { reel: [1080, 1920], youtube: [1920, 1080] }
+
+// Where each look sits in the wide frame: which height of the tall picture is
+// centred, how far to zoom out, and where the text goes.
+const WIDE = {
+  'r-bloom': { y: 1274, zoom: 1.12, text: 940 },
+  'r-dust': { y: 1102, zoom: 1.15, text: 940 },
+  'r-glow': { y: 1380 },
+  'r-ridges': { text: 150 },
+  'r-sea': { text: 200 }
+}
 const FONT = '"DM Mono", ui-monospace, monospace'
 
 const wave = (id, name, bg, ink) => ({ id, name, group: 'waveform', bg, ink, wave: true })
@@ -53,7 +62,7 @@ in vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }`
 
 const COMMON = `#version 300 es
 precision highp float;
-uniform vec2 R; uniform float T, P, L, B, M, H, S, K;
+uniform vec2 R; uniform vec3 V; uniform float T, P, L, B, M, H, S, K;
 uniform vec3 C0, C1, C2;
 uniform sampler2D A;
 out vec4 o;
@@ -64,10 +73,10 @@ float noise(vec2 p) {
   return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + 1.), f.x), f.y);
 }
 float fbm(vec2 p) { float v = 0., a = .5; for (int i = 0; i < 4; i++) { v += a * noise(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p + 7.3; a *= .5; } return v; }
-// Pixel position on the 1080 x 1920 canvas, from the top left.
-vec2 px() { return vec2(gl_FragCoord.x, R.y - gl_FragCoord.y) * (1080. / R.x); }
+// Position on the 1080 x 1920 picture, from the top left. V is this frame's corner and scale.
+vec2 px() { return vec2(gl_FragCoord.x, R.y - gl_FragCoord.y) * V.z + V.xy; }
 // The same, pushed towards the viewer on every beat.
-vec2 punch(vec2 p) { vec2 c = vec2(540., 960.); return c + (p - c) * (1. - .06 * K); }
+vec2 punch(vec2 p) { vec2 c = V.xy + R * V.z * .5; return c + (p - c) * (1. - .06 * K); }
 void finish(vec3 c) { o = vec4(c + (hash(gl_FragCoord.xy + fract(T) * 61.) - .5) / 160., 1.); }
 // Draws one character per cell; brighter areas get denser characters.
 vec2 cell() { return floor(px() / vec2(15., 24.)); }
@@ -110,7 +119,7 @@ void main() {
 }`,
   veil: `
 void main() {
-  vec2 p = px() / vec2(1080., 1920.);
+  vec2 p = (px() - V.xy) / (R * V.z);
   float edge = .12 + .08 * B + .05 * K + (.03 + .035 * M) * sin(p.x * 3.4 + P * .8) + .03 * sin(p.x * 6. - P * .6);
   float d = p.y - edge;
   float sway = .5 + .16 * sin(P * .55);
@@ -222,6 +231,8 @@ function glyphSheet() {
 
 export class Painter {
   constructor(width, height, { readable = false } = {}) {
+    this.wide = width > height
+    ;[this.W, this.H] = this.wide ? FORMATS.youtube : FORMATS.reel
     this.canvas = document.createElement('canvas')
     this.canvas.width = width
     this.canvas.height = height
@@ -234,6 +245,11 @@ export class Painter {
     this.gl = this.surface.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' })
     if (!this.gl) throw new Error('This computer’s graphics driver doesn’t support WebGL 2, which the visuals need.')
     this.programs = null
+  }
+
+  /** Hands the graphics memory back now rather than at some later clean-up. */
+  free() {
+    this.gl.getExtension('WEBGL_lose_context')?.loseContext()
   }
 
   get lost() {
@@ -270,7 +286,7 @@ export class Painter {
     gl.bindAttribLocation(program, 0, 'p')
     gl.linkProgram(program)
     const uniforms = {}
-    for (const key of ['R', 'T', 'P', 'L', 'B', 'M', 'H', 'S', 'K', 'C0', 'C1', 'C2']) uniforms[key] = gl.getUniformLocation(program, key)
+    for (const key of ['R', 'V', 'T', 'P', 'L', 'B', 'M', 'H', 'S', 'K', 'C0', 'C1', 'C2']) uniforms[key] = gl.getUniformLocation(program, key)
     this.programs.set(name, { program, uniforms })
     return this.programs.get(name)
   }
@@ -290,6 +306,8 @@ export class Painter {
       gl.viewport(0, 0, canvas.width, canvas.height)
       gl.useProgram(program)
       gl.uniform2f(u.R, canvas.width, canvas.height)
+      const { y = 960, zoom = 1 } = (this.wide && WIDE[look.id]) || {}
+      gl.uniform3f(u.V, 540 - this.W * zoom / 2, y - this.H * zoom / 2, this.W * zoom / canvas.width)
       gl.uniform1f(u.T, local)
       gl.uniform1f(u.P, now.phase - at(scene.features, scene.start).phase + 3)
       gl.uniform1f(u.L, now.level)
@@ -305,7 +323,7 @@ export class Painter {
       ctx.fillStyle = look.bg
       ctx.fillRect(0, 0, canvas.width, canvas.height)
     }
-    ctx.scale(canvas.width / W, canvas.width / W)
+    ctx.scale(canvas.width / this.W, canvas.width / this.W)
     if (look.id === 'r-ridges') this.ridges(look, scene, time, now)
     if (look.id === 'r-sea') this.sea(look, now, now.phase)
     if (look.wave) this.waveform(look, scene, time)
@@ -313,8 +331,8 @@ export class Painter {
   }
 
   words(look, scene, local) {
-    const { ctx } = this
-    const y = look.wave ? 706 : look.textY || 936
+    const { ctx, W } = this
+    const y = this.wide ? (look.wave ? 352 : WIDE[look.id]?.text || 522) : look.wave ? 706 : look.textY || 936
     ctx.textAlign = 'center'
     ctx.textBaseline = 'alphabetic'
     ctx.fillStyle = look.ink
@@ -337,9 +355,9 @@ export class Painter {
   }
 
   waveform(look, scene, time) {
-    const { ctx } = this
-    const count = 134
-    const left = 138
+    const { ctx, W } = this
+    const count = this.wide ? 260 : 134
+    const left = this.wide ? 180 : 138
     const width = W - left * 2
     const key = `${scene.start}:${scene.end}`
     if (this.barsKey !== key || this.barsFrom !== scene.samples) {
@@ -349,7 +367,7 @@ export class Painter {
     }
     const done = Math.min(1, Math.max(0, (time - scene.start) / (scene.end - scene.start)))
     const step = width / count
-    const middle = 968
+    const middle = this.wide ? 614 : 968
     ctx.fillStyle = look.ink
     this.bars.forEach((peak, i) => {
       const height = Math.max(5, peak * 216)
@@ -359,23 +377,24 @@ export class Painter {
     const x = left + done * width
     ctx.globalAlpha = 1
     ctx.beginPath()
-    ctx.moveTo(x - 11, 816)
-    ctx.lineTo(x + 11, 816)
-    ctx.lineTo(x, 834)
+    ctx.moveTo(x - 11, middle - 152)
+    ctx.lineTo(x + 11, middle - 152)
+    ctx.lineTo(x, middle - 134)
     ctx.fill()
   }
 
   /** Recent spectra stacked into the distance. */
   ridges(look, scene, time, now) {
-    const { ctx } = this
+    const { ctx, W } = this
+    const [reach, front, back, lift] = this.wide ? [1560, 960, 420, 0.62] : [940, 1560, 560, 1]
     const rows = 30
     const points = 72
     ctx.lineJoin = 'round'
     for (let row = rows - 1; row >= 0; row--) {
       const depth = row / (rows - 1)
-      const spread = 940 * (1 - depth * 0.3)
-      const base = 1560 - depth * 560 + now.kick * 26
-      const tall = (600 + 420 * at(scene.features, time - row * 0.055).kick) * (1 - depth * 0.35)
+      const spread = reach * (1 - depth * 0.3)
+      const base = front - depth * back + now.kick * 26
+      const tall = lift * (600 + 420 * at(scene.features, time - row * 0.055).kick) * (1 - depth * 0.35)
       const left = (W - spread) / 2 + depth * 46
       ctx.beginPath()
       for (let i = 0; i <= points; i++) {
@@ -396,12 +415,13 @@ export class Painter {
 
   /** Dotted swell seen from low over the water. */
   sea(look, now, local) {
-    const { ctx } = this
+    const { ctx, W } = this
     ctx.fillStyle = look.colors[1]
+    const [top, deep] = this.wide ? [420, 620] : [930, 900]
     const rows = 64
     for (let row = 0; row < rows; row++) {
       const near = ((row + 1) / rows) ** 1.7
-      const base = 930 + near * 900
+      const base = top + near * deep
       const gap = 9 + near * 11
       const size = 2.4 + near * 3
       const lift = (50 + 190 * near) * (0.34 + now.bass * 0.75 + now.kick * 0.45)

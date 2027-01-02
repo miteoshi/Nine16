@@ -3,9 +3,8 @@ const { spawn } = require('child_process')
 const path = require('path')
 const fs = require('fs')
 
-const W = 1080
-const H = 1920
 const FPS = 30
+const CORNER = 0.08 // Camera box rounding, as in style.css
 const EXACT = 'bicubic+accurate_rnd+full_chroma_int'
 
 function ffmpegPath() {
@@ -110,14 +109,17 @@ function levelFilter(kind, { loudness, peak }) {
 
 /** Builds the full export command for either mode. */
 function exportArgs(job, output) {
-  const { kind, video, audio, start, duration, fadeIn, fadeOut, frame, gifs, level, audioBitrate } = job
+  const { kind, video, audio, camera, start, duration, fadeIn, fadeOut, frame, layout, gifs, level, audioBitrate, wide } = job
+  const [W, H] = wide ? [1920, 1080] : [1080, 1920]
+  const cut = ['-ss', n(start), '-t', n(duration)]
   const args = []
   if (kind === 'audio') {
     args.push('-f', 'rawvideo', '-pixel_format', 'rgba', '-video_size', `${W}x${H}`, '-framerate', String(FPS), '-i', 'pipe:0')
   } else {
-    args.push('-ss', n(start), '-t', n(duration), '-i', video)
+    args.push(...cut, '-i', video)
   }
-  args.push('-ss', n(start), '-t', n(duration), '-i', audio)
+  args.push(...cut, '-i', audio)
+  if (layout) args.push(...cut, '-i', camera)
   for (const gif of gifs) args.push('-ignore_loop', '0', '-i', gif.file)
 
   const f = []
@@ -125,23 +127,41 @@ function exportArgs(job, output) {
     f.push(`[0:v]scale=in_range=pc:out_range=tv:out_color_matrix=bt709:flags=${EXACT},format=yuv420p,setsar=1[base]`)
   } else {
     const steady = `scale=out_color_matrix=bt709:out_range=tv:flags=${EXACT},format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv,fps=${FPS}:start_time=0,tpad=stop_mode=clone:stop_duration=${n(duration)}`
+    // Fills a box of any shape, keeping the part chosen by x and y.
+    const cover = (w, h, x, y) => `crop=w='min(iw,ih*${w}/${h})':h='min(ih,iw*${h}/${w})':x='(iw-ow)*${n(x)}':y='(ih-oh)*${n(y)}',scale=${w}:${h}:flags=lanczos,setsar=1,format=yuv420p`
+    // With the camera on top, the screen gets the lower half.
+    const split = layout?.mode === 'split'
+    const S = split ? H / 2 : H
     if (frame.mode === 'fit') {
       f.push(
         `[0:v]${steady},split[a][b]`,
-        `[a]scale=216:384:force_original_aspect_ratio=increase,crop=216:384,gblur=sigma=9,scale=${W}:${H}:flags=bicubic,lutyuv=y=16+(val-16)*0.6,setsar=1[back]`,
-        `[b]scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1[front]`,
-        '[back][front]overlay=(W-w)/2:(H-h)/2:format=yuv420,format=yuv420p[base]'
+        `[a]scale=216:${S / 5}:force_original_aspect_ratio=increase,crop=216:${S / 5},gblur=sigma=9,scale=${W}:${S}:flags=bicubic,lutyuv=y=16+(val-16)*0.6,setsar=1[back]`,
+        `[b]scale=${W}:${S}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1[front]`,
+        '[back][front]overlay=(W-w)/2:(H-h)/2:format=yuv420,format=yuv420p[screen]'
       )
     } else {
+      f.push(`[0:v]${steady},${cover(W, S, frame.x, frame.y)}[screen]`)
+    }
+    if (split) {
+      f.push(`[screen]pad=${W}:${H}:0:${S}[room]`, `[2:v]${steady},${cover(W, S, layout.px, layout.py)}[face]`, '[room][face]overlay=0:0:format=yuv420[base]')
+    } else if (layout) {
+      const w = Math.round(layout.w * W / 2) * 2
+      const h = Math.round(layout.h * H / 2) * 2
+      const r = Math.round(w * CORNER)
+      const far = (axis, size) => `max(abs(${axis}-${size / 2}+0.5)-${size / 2 - r},0)`
       f.push(
-        `[0:v]${steady},crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='(iw-ow)*${n(frame.x)}':y='(ih-oh)*${n(frame.y)}',` +
-          `scale=${W}:${H}:flags=lanczos,setsar=1,format=yuv420p[base]`
+        `[2:v]${steady},${cover(w, h, layout.px, layout.py)}[square]`,
+        `color=c=black:s=${w}x${h}:r=${FPS},format=gray,trim=end_frame=1,geq=lum='255*clip(${r}-hypot(${far('X', w)},${far('Y', h)})+0.5,0,1)',loop=loop=-1:size=1:start=0,setpts=N/${FPS}/TB[mask]`,
+        '[square][mask]alphamerge[face]',
+        `[screen][face]overlay=${Math.round(layout.x * W)}:${Math.round(layout.y * H)}:format=yuv420[base]`
       )
+    } else {
+      f.push('[screen]null[base]')
     }
   }
   let last = 'base'
   gifs.forEach((gif, i) => {
-    const input = i + 2
+    const input = i + (layout ? 3 : 2)
     const w = Math.max(2, Math.round(gif.w * W))
     const h = Math.max(2, Math.round(gif.h * H))
     f.push(
@@ -164,7 +184,7 @@ function exportArgs(job, output) {
   f.push(`[1:a]${af.join(',')}[a_out]`)
 
   // Instagram accepts at most 25 Mbps and 300 MB.
-  const roomKbps = Math.floor((280 * 8 * 1024) / duration) - audioBitrate
+  const roomKbps = wide ? 16000 : Math.floor((280 * 8 * 1024) / duration) - audioBitrate
   const maxrate = Math.max(800, Math.min(16000, roomKbps))
   args.push(
     '-filter_complex', f.join(';'), '-map', '[v]', '-map', '[a_out]', '-t', n(duration),
@@ -175,6 +195,32 @@ function exportArgs(job, output) {
     '-movflags', '+faststart+negative_cts_offsets', '-use_editlist', '0', '-f', 'mp4', output
   )
   return args
+}
+
+/** Rewrites a raw capture as an MP4 that can be played, searched and cut. */
+async function indexVideo(raw, info, output, { resized = false, audio = null } = {}) {
+  const x264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-pix_fmt', 'yuv420p', '-fps_mode', 'vfr']
+  // Chromium's software encoder uses BT.601 colour without saying so, and players
+  // would then guess BT.709 and shift the colours. Label it when it isn't labelled.
+  const labelled = /Video:.*\((?:tv|pc)?,? ?(bt709|smpte170m|bt470bg|bt2020)/.test(info.log)
+  let codec = ['-c:v', 'copy', ...(labelled ? [] : ['-bsf:v', 'h264_metadata=video_full_range_flag=0:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=6'])]
+  const input = labelled ? '' : 'setparams=range=tv:colorspace=smpte170m,'
+  // A captured window that changed size part-way gets one steady frame size.
+  if (resized) codec = ['-vf', `${input}scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1`, ...x264]
+  else if (!/Video: h264/.test(info.log)) codec = ['-vf', `${input}scale=trunc(iw/2)*2:trunc(ih/2)*2`, ...x264]
+  await run([
+    '-i', raw, ...(audio ? ['-i', audio, '-map', '1:a', '-c:a', 'aac', '-b:a', '192k'] : []),
+    '-map', '0:v', ...codec, '-movflags', '+faststart', output
+  ])
+}
+
+async function finishCamera(raw, dir) {
+  const info = await probe(raw)
+  if (!info.hasVideo) throw new Error('The camera recorded nothing.')
+  const camera = path.join(dir, 'camera.mp4')
+  await indexVideo(raw, info, camera)
+  fs.rmSync(raw, { force: true })
+  return camera
 }
 
 /**
@@ -189,19 +235,7 @@ async function finishRecording(raw, dir, resized) {
   if (info.hasAudio) {
     await run(['-i', raw, '-vn', '-af', 'aresample=async=1:first_pts=0', '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s24le', audio])
   }
-  const x264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-pix_fmt', 'yuv420p', '-fps_mode', 'vfr']
-  // Chromium's software encoder uses BT.601 colour without saying so, and players
-  // would then guess BT.709 and shift the colours. Label it when it isn't labelled.
-  const labelled = /Video:.*\((?:tv|pc)?,? ?(bt709|smpte170m|bt470bg|bt2020)/.test(info.log)
-  let codec = ['-c:v', 'copy', ...(labelled ? [] : ['-bsf:v', 'h264_metadata=video_full_range_flag=0:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=6'])]
-  const input = labelled ? '' : 'setparams=range=tv:colorspace=smpte170m,'
-  // A captured window that changed size part-way gets one steady frame size.
-  if (resized) codec = ['-vf', `${input}scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1`, ...x264]
-  else if (!/Video: h264/.test(info.log)) codec = ['-vf', `${input}scale=trunc(iw/2)*2:trunc(ih/2)*2`, ...x264]
-  await run([
-    '-i', raw, ...(info.hasAudio ? ['-i', audio, '-map', '1:a', '-c:a', 'aac', '-b:a', '192k'] : []),
-    '-map', '0:v', ...codec, '-movflags', '+faststart', video
-  ])
+  await indexVideo(raw, info, video, { resized, audio: info.hasAudio ? audio : null })
   const { duration } = await probe(video)
   if (!info.hasAudio) {
     await run(['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', n(duration), '-c:a', 'pcm_s24le', audio])
@@ -221,4 +255,4 @@ async function importAudio(file, dir, maxSeconds) {
   return { audio, duration, shortened: info.duration > maxSeconds + 1 }
 }
 
-module.exports = { W, H, FPS, run, probe, decodeMono, measure, levelFilter, exportArgs, finishRecording, importAudio }
+module.exports = { FPS, run, probe, decodeMono, measure, levelFilter, exportArgs, finishRecording, finishCamera, importAudio }

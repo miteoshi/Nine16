@@ -7,23 +7,27 @@ export class Overlays {
     this.layer = layer
     this.frame = frame
     this.items = []
+    this.aspect = 9 / 16
     document.addEventListener('pointerdown', (event) => {
       if (!event.target.closest('.gif')) this.select(null)
     })
   }
 
-  get active() {
-    return this.items.length > 0
+  /** Keeps each GIF's shape and height when the frame changes shape. */
+  reshape(aspect) {
+    for (const item of this.items) {
+      const middle = item.x + item.w / 2
+      item.w *= this.aspect / aspect
+      this.move(item, middle - item.w / 2, item.y)
+    }
+    this.aspect = aspect
   }
 
   add({ file, url, width, height }) {
-    const w = width >= height ? 0.5 : 0.36
-    const h = (w * 9 / 16) * (height / width)
+    const size = (width >= height ? 0.5 : 0.36) * (this.aspect > 1 ? 0.45 : 1)
+    const ratio = this.aspect * (height / width)
     const shift = (this.items.length % 4) * 0.04
     const element = document.createElement('div')
-    element.className = 'gif'
-    element.tabIndex = 0
-    element.setAttribute('role', 'group')
     element.setAttribute('aria-label', 'GIF. Arrow keys move it, plus and minus resize it, Delete removes it.')
     const image = document.createElement('img')
     image.src = url
@@ -32,24 +36,34 @@ export class Overlays {
     remove.className = 'remove'
     remove.setAttribute('aria-label', 'Remove GIF')
     remove.innerHTML = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1L1 9"/></svg>'
+    element.append(image, remove)
+    this.layer.append(element)
+    const item = this.adopt(element, { file, x: 0.5 - size / 2 + shift, y: 0.68 - (size * ratio) / 2 + shift, w: size, h: size * ratio })
+    remove.addEventListener('click', () => this.remove(item))
+    this.select(item)
+    return item
+  }
+
+  /** Makes an element on the video movable and resizable. Only items with a file are GIFs. */
+  adopt(element, item) {
+    element.classList.add('gif')
+    element.tabIndex = 0
+    element.setAttribute('role', 'group')
     const size = document.createElement('button')
     size.className = 'size'
     size.tabIndex = -1
-    size.setAttribute('aria-label', 'Resize GIF')
+    size.setAttribute('aria-label', 'Resize')
     size.innerHTML = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 4v4H4"/></svg>'
-    element.append(image, remove, size)
-    const item = { file, element, x: 0.5 - w / 2 + shift, y: 0.68 - h / 2 + shift, w, h }
+    element.append(size)
+    item.element = element
     this.items.push(item)
-    this.layer.append(element)
     this.put(item)
-    this.select(item)
 
-    remove.addEventListener('click', () => this.remove(item))
     element.addEventListener('focus', () => this.select(item))
     element.addEventListener('keydown', (event) => {
-      if (event.target !== element) return
+      if (event.target !== element || item.locked) return
       const moves = { ArrowLeft: [-0.01, 0], ArrowRight: [0.01, 0], ArrowUp: [0, -0.006], ArrowDown: [0, 0.006] }
-      if (event.key === 'Delete' || event.key === 'Backspace') this.remove(item)
+      if (item.file && (event.key === 'Delete' || event.key === 'Backspace')) this.remove(item)
       else if (moves[event.key]) this.move(item, item.x + moves[event.key][0], item.y + moves[event.key][1])
       else if (event.key === '+' || event.key === '=') this.resize(item, item.w * 1.05)
       else if (event.key === '-') this.resize(item, item.w / 1.05)
@@ -57,7 +71,7 @@ export class Overlays {
       event.preventDefault()
     })
     element.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0 || event.target.closest('.remove')) return
+      if (event.button !== 0 || item.locked || event.target.closest('.remove')) return
       event.stopPropagation()
       this.select(item)
       const box = this.frame.getBoundingClientRect()
@@ -87,7 +101,7 @@ export class Overlays {
 
   resize(item, w) {
     const ratio = item.h / item.w
-    item.w = limit(w, 0.08, Math.min(1.5, 1.5 / ratio))
+    item.w = limit(w, 0.08, item.file ? Math.min(1.5, 1.5 / ratio) : 1)
     item.h = item.w * ratio
     this.move(item, item.x, item.y)
   }
@@ -97,7 +111,7 @@ export class Overlays {
   }
 
   select(item) {
-    for (const other of this.items) other.element.classList.toggle('on', other === item)
+    for (const other of this.items) other.element.classList.toggle('on', other === item && !other.locked)
   }
 
   remove(item) {
@@ -106,10 +120,10 @@ export class Overlays {
   }
 
   clear() {
-    for (const item of [...this.items]) this.remove(item)
+    for (const item of this.items.filter((other) => other.file)) this.remove(item)
   }
 
   export() {
-    return this.items.map(({ file, x, y, w, h }) => ({ file, x, y, w, h }))
+    return this.items.filter((item) => item.file).map(({ file, x, y, w, h }) => ({ file, x, y, w, h }))
   }
 }

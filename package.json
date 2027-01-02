@@ -1,7 +1,7 @@
 {
   "name": "nine16",
   "productName": "Nine16",
-  "version": "1.0.0",
+  "version": "2.1.0",
   "description": "Record your screen or turn audio into a visual, sized for Instagram Reels.",
   "author": "Piyush",
   "license": "UNLICENSED",
@@ -63,7 +63,8 @@
       "extendInfo": {
         "NSMicrophoneUsageDescription": "Nine16 records your microphone when you turn Microphone on.",
         "NSAudioCaptureUsageDescription": "Nine16 records the sound your computer is playing.",
-        "NSScreenCaptureUsageDescription": "Nine16 records the screen or window you pick."
+        "NSScreenCaptureUsageDescription": "Nine16 records the screen or window you pick.",
+        "NSCameraUsageDescription": "Nine16 records your camera when you turn Camera on."
       }
     },
     "publish": null

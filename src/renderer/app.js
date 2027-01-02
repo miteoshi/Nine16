@@ -1,7 +1,7 @@
 import { call } from './bridge.js'
 import { analyse, FPS } from './analysis.js'
-import { Painter, LOOKS, GROUPS, lookById, fontsReady } from './visuals.js'
-import { openScreen, openMic, Recorder } from './capture.js'
+import { Painter, LOOKS, GROUPS, FORMATS, lookById, fontsReady } from './visuals.js'
+import { openScreen, openMic, openCamera, Recorder } from './capture.js'
 import { Timeline } from './timeline.js'
 import { Overlays } from './overlays.js'
 
@@ -14,13 +14,16 @@ const state = {
   clip: null, samples: null, features: null,
   look: lookById(LOOKS[0].id), group: 'waveform',
   framing: { mode: 'fill', x: 0.5, y: 0.5 },
-  source: null, screen: null, recorder: null, opening: 0,
-  busy: false, account: null, savedApp: null, afterConnect: null
+  format: 'reel', layout: 'split', pan: { x: 0.5, y: 0.5 },
+  source: null, screen: null, camera: null, cameraTurn: 0, recorder: null, opening: 0,
+  busy: false
 }
 let stagePainter = null
 let thumbPainter = null
 
 const overlays = new Overlays($('overlays'), frame)
+// The camera box shares the GIFs' dragging and resizing. It stays square.
+const faceBox = overlays.adopt($('face'), { x: 0.06, y: 0.12, w: 0.42, h: 0.42 * 9 / 16 })
 const timeline = new Timeline({
   onTrim: (which) => seek(which === 'start' ? timeline.start : Math.max(timeline.start, timeline.end - 1.5)),
   onSeek: seek
@@ -69,6 +72,7 @@ function setMode(mode) {
   $('tab-audio').setAttribute('aria-selected', mode === 'audio')
   say()
   if (mode === 'screen') loadSources().catch(fail)
+  syncCamera().catch(fail)
   showHint()
 }
 $('tab-screen').addEventListener('click', () => setMode('screen'))
@@ -179,12 +183,75 @@ function showEcho() {
   $('mic-row').hidden = !$('mic').checked
 }
 
-async function loadMics() {
-  const chosen = $('mic-device').value
-  const list = (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === 'audioinput' && device.deviceId !== 'communications')
-  $('mic-device').replaceChildren(...list.map((device, i) => new Option(device.label || `Microphone ${i + 1}`, device.deviceId)))
-  if (list.some((device) => device.deviceId === chosen)) $('mic-device').value = chosen
+async function listDevices(id, kind, name) {
+  const chosen = $(id).value
+  const list = (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === kind && device.deviceId !== 'communications')
+  $(id).replaceChildren(...list.map((device, i) => new Option(device.label || `${name} ${i + 1}`, device.deviceId)))
+  if (list.some((device) => device.deviceId === chosen)) $(id).value = chosen
 }
+const loadMics = () => listDevices('mic-device', 'audioinput', 'Microphone')
+
+// ---- Camera ----
+
+const hasCamera = () => body.dataset.mode === 'screen' && Boolean(body.dataset.phase === 'edit' ? state.clip?.cameraUrl : state.camera)
+
+function showCamera() {
+  const on = hasCamera() && state.layout !== 'off'
+  const split = on && state.layout === 'split'
+  $('face').hidden = !on
+  $('face').classList.toggle('split', split)
+  frame.classList.toggle('split', split)
+  faceBox.locked = split
+  if (split) Object.assign($('face').style, { left: 0, top: 0, width: '100%', height: '50%' })
+  else overlays.put(faceBox)
+  $('camera').style.objectPosition = `${state.pan.x * 100}% ${state.pan.y * 100}%`
+  $('backdrop').height = split ? 48 : 96
+  $('cam-row').hidden = $('cam-layout').hidden = !$('cam').checked
+  $('edit-layout').hidden = !hasCamera()
+  for (const button of document.querySelectorAll('[data-layout]')) button.setAttribute('aria-checked', button.dataset.layout === state.layout)
+}
+for (const button of document.querySelectorAll('[data-layout]')) {
+  button.addEventListener('click', () => {
+    state.layout = button.dataset.layout
+    showCamera()
+  })
+}
+
+/** Opens or closes the live camera to match the switch. It's only on while setting up or recording. */
+async function syncCamera() {
+  const turn = ++state.cameraTurn
+  const wanted = $('cam').checked && body.dataset.mode === 'screen' && body.dataset.phase === 'setup'
+  state.camera?.getTracks().forEach((track) => track.stop())
+  state.camera = null
+  if (!wanted) {
+    if ($('camera').srcObject) $('camera').srcObject = null
+    return showCamera()
+  }
+  if (state.layout === 'off') state.layout = 'split'
+  try {
+    const stream = await openCamera($('cam-device').value)
+    if (turn !== state.cameraTurn) return stream.getTracks().forEach((track) => track.stop())
+    state.camera = stream
+    stream.getVideoTracks()[0].addEventListener('ended', () => {
+      if (state.camera !== stream || state.recorder) return
+      $('cam').checked = false
+      syncCamera()
+      say('The camera was disconnected.', { error: true })
+    })
+    $('camera').srcObject = stream
+    await $('camera').play()
+    await listDevices('cam-device', 'videoinput', 'Camera')
+    $('cam-device').value = stream.getVideoTracks()[0].getSettings().deviceId
+    showCamera()
+  } catch (error) {
+    if (turn !== state.cameraTurn) return
+    $('cam').checked = false
+    await syncCamera()
+    throw error
+  }
+}
+$('cam').addEventListener('change', guard(syncCamera))
+$('cam-device').addEventListener('change', guard(syncCamera))
 
 $('refresh').addEventListener('click', guard(loadSources))
 $('system').addEventListener('change', () => {
@@ -213,7 +280,7 @@ $('record').addEventListener('click', guard(async () => {
   let recorder
   try {
     const mic = $('mic').checked ? await openMic($('mic-device').value) : null
-    recorder = state.recorder = new Recorder(state.screen, mic, media)
+    recorder = state.recorder = new Recorder({ screen: state.screen, mic, camera: state.camera, view: media })
     try {
       await recorder.start()
     } catch (error) {
@@ -226,6 +293,7 @@ $('record').addEventListener('click', guard(async () => {
     const clip = await result
     state.screen = null
     await edit(clip)
+    if (clip.cameraLost) say('The camera didn’t record, but the screen did.', { error: true })
   } catch (error) {
     fail(error)
   } finally {
@@ -233,6 +301,7 @@ $('record').addEventListener('click', guard(async () => {
     idle()
     if (body.dataset.phase === 'setup') closeScreen()
     else call('capturing', false).catch(() => {})
+    syncCamera().catch(fail)
   }
 }))
 window.bridge.onStopRequested(() => state.recorder?.stop())
@@ -248,7 +317,7 @@ async function loadAudio(get) {
     if (!clip) return
     working('Reading the track')
     await edit(clip)
-    if (clip.shortened) say('Reels can be 15 minutes at most, so only the first 15 minutes were loaded.')
+    if (clip.shortened) say('Videos can be 15 minutes at most, so only the first 15 minutes were loaded.')
   } finally {
     $('open-audio').disabled = false
     idle()
@@ -281,6 +350,12 @@ async function edit(clip) {
   const samples = new Float32Array(clip.samples)
   const features = clip.kind === 'audio' ? await analyse(samples) : null
   await openMedia(clip.url)
+  if (clip.cameraUrl) {
+    state.cameraTurn++
+    state.camera = null
+    $('camera').srcObject = null
+    $('camera').src = clip.cameraUrl
+  }
   state.clip = clip
   state.samples = samples
   state.features = features
@@ -290,6 +365,8 @@ async function edit(clip) {
   readFades()
   timeline.load(samples, clip.duration)
   if (clip.kind === 'audio') showGroup(state.look.group)
+  setFormat(state.format)
+  showCamera()
   showHint()
   seek(0)
   say()
@@ -326,17 +403,21 @@ $('discard-go').addEventListener('click', () => {
   media.load()
   overlays.clear()
   state.clip = state.samples = state.features = null
+  $('camera').removeAttribute('src')
   state.framing = { mode: 'fill', x: 0.5, y: 0.5 }
+  state.pan = { x: 0.5, y: 0.5 }
   applyFraming()
   $('title').value = $('description').value = ''
   body.dataset.phase = 'setup'
   say()
+  syncCamera().catch(fail)
   showHint()
   if (body.dataset.mode === 'screen') loadSources().catch(fail)
 })
 
 function seek(time) {
   media.currentTime = time
+  if (state.clip?.cameraUrl) $('camera').currentTime = time
   timeline.place(time)
 }
 
@@ -352,7 +433,8 @@ media.addEventListener('ended', () => {
   seek(timeline.start)
   media.play().catch(() => {})
 })
-for (const name of ['play', 'pause']) {
+// Loading a new clip stops the old one without a pause event, hence 'emptied'.
+for (const name of ['play', 'pause', 'emptied']) {
   media.addEventListener(name, () => {
     $('play-icon').setAttribute('d', media.paused ? 'M4 2.5v11l9.5-5.5z' : 'M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z')
     $('play').setAttribute('aria-label', media.paused ? 'Play' : 'Pause')
@@ -388,24 +470,30 @@ for (const mode of ['fill', 'fit']) {
     applyFraming()
   })
 }
-frame.addEventListener('pointerdown', (event) => {
-  if (!frame.classList.contains('movable') || event.button !== 0 || event.target.closest('.gif')) return
-  const box = frame.getBoundingClientRect()
-  const scale = Math.max(box.width / media.videoWidth, box.height / media.videoHeight)
-  const spareX = media.videoWidth * scale - box.width
-  const spareY = media.videoHeight * scale - box.height
-  const from = { px: event.clientX, py: event.clientY, ...state.framing }
+/** Lets a drag choose which part of a cropped picture shows. */
+function pan(event, video, place, apply) {
+  const box = video.getBoundingClientRect()
+  const scale = Math.max(box.width / video.videoWidth, box.height / video.videoHeight)
+  const spareX = video.videoWidth * scale - box.width
+  const spareY = video.videoHeight * scale - box.height
+  const from = { px: event.clientX, py: event.clientY, x: place.x, y: place.y }
   const limit = (value) => Math.min(1, Math.max(0, value))
   frame.setPointerCapture(event.pointerId)
   const move = (e) => {
-    if (spareX > 1) state.framing.x = limit(from.x - (e.clientX - from.px) / spareX)
-    if (spareY > 1) state.framing.y = limit(from.y - (e.clientY - from.py) / spareY)
-    applyFraming()
+    if (spareX > 1) place.x = limit(from.x - (e.clientX - from.px) / spareX)
+    if (spareY > 1) place.y = limit(from.y - (e.clientY - from.py) / spareY)
+    apply()
   }
   const done = () => frame.removeEventListener('pointermove', move)
   frame.addEventListener('pointermove', move)
   frame.addEventListener('pointerup', done, { once: true })
   frame.addEventListener('pointercancel', done, { once: true })
+}
+frame.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return
+  const box = event.target.closest('.gif')
+  if (box === $('face') && faceBox.locked && $('camera').videoWidth) pan(event, $('camera'), state.pan, showCamera)
+  else if (!box && frame.classList.contains('movable')) pan(event, media, state.framing, applyFraming)
 })
 media.addEventListener('loadedmetadata', showHint)
 
@@ -431,8 +519,8 @@ function showGroup(id) {
     button.title = look.name
     button.dataset.look = look.id
     const canvas = document.createElement('canvas')
-    canvas.width = 162
-    canvas.height = 288
+    canvas.width = thumbPainter.canvas.width
+    canvas.height = thumbPainter.canvas.height
     button.append(canvas)
     button.addEventListener('click', () => {
       state.look = look
@@ -446,6 +534,25 @@ function showGroup(id) {
 function markLook() {
   for (const button of $('looks').children) button.setAttribute('aria-checked', button.dataset.look === state.look.id)
 }
+
+// ---- Video size, for audio clips ----
+
+function setFormat(format) {
+  state.format = format
+  const wide = format === 'youtube' && state.clip?.kind === 'audio'
+  body.dataset.format = wide ? 'youtube' : 'reel'
+  const [width, height] = FORMATS[body.dataset.format]
+  for (const button of document.querySelectorAll('[data-format]')) if (button !== body) button.setAttribute('aria-checked', button.dataset.format === format)
+  overlays.reshape(width / height)
+  if (broken || state.clip?.kind !== 'audio' || stagePainter.W === width) return
+  const shrink = (size) => [(width * size) / 1080, (height * size) / 1080]
+  for (const painter of [stagePainter, thumbPainter]) painter.free()
+  stagePainter = new Painter(...shrink(wide ? 640 : 540))
+  thumbPainter = new Painter(...shrink(162))
+  ;[$('visual').width, $('visual').height] = shrink(wide ? 640 : 540)
+  showGroup(state.group)
+}
+for (const button of document.querySelectorAll('button[data-format]')) button.addEventListener('click', () => setFormat(button.dataset.format))
 
 const scene = () => ({ features: state.features, samples: state.samples, start: timeline.start, end: timeline.end, caption: $('caption').value.trim() })
 
@@ -474,14 +581,16 @@ function tick() {
       strength = Math.min(1, Math.max(0, strength))
     }
     media.volume = strength
+    if (state.clip.cameraUrl) followCamera()
     $('shade').style.opacity = 1 - strength
   } else {
     $('shade').style.opacity = 0
   }
   if (mode === 'screen') {
     if (state.framing.mode === 'fit' && media.videoWidth) {
-      const scale = Math.max(54 / media.videoWidth, 96 / media.videoHeight)
-      backdrop.drawImage(media, (54 - media.videoWidth * scale) / 2, (96 - media.videoHeight * scale) / 2, media.videoWidth * scale, media.videoHeight * scale)
+      const tall = $('backdrop').height
+      const scale = Math.max(54 / media.videoWidth, tall / media.videoHeight)
+      backdrop.drawImage(media, (54 - media.videoWidth * scale) / 2, (tall - media.videoHeight * scale) / 2, media.videoWidth * scale, media.videoHeight * scale)
     }
     return
   }
@@ -507,6 +616,13 @@ function tick() {
     fail(error)
   }
 }
+/** Keeps the camera beside the recording; the recording leads. */
+function followCamera() {
+  const camera = $('camera')
+  if (camera.readyState < 2 || camera.seeking || media.seeking) return
+  if (Math.abs(camera.currentTime - media.currentTime) > (media.paused ? 0.02 : 0.1) && media.currentTime < camera.duration) camera.currentTime = media.currentTime
+  if (camera.paused !== media.paused) media.paused ? camera.pause() : camera.play().catch(() => {})
+}
 function silentScene() {
   const flat = new Float32Array(2)
   return { features: { frames: 2, level: flat, kick: flat, bass: flat, mid: flat, high: flat, phase: flat }, start: 0, end: 1, caption: '' }
@@ -526,7 +642,7 @@ function idle() {
   $('progress').hidden = true
   $('cancel-row').hidden = true
   body.inert = false
-  for (const id of ['exports', 'again', 'account']) $(id).hidden = false
+  for (const id of ['exports', 'again', 'account', 'yt-account']) $(id).hidden = false
   for (const part of document.querySelectorAll('.stage, .scroll, .strip')) part.inert = false
 }
 
@@ -537,30 +653,31 @@ async function runExport(purpose, details) {
   working('Making the video')
   $('cancel-row').hidden = false
   $('cancel').disabled = false
-  for (const id of ['exports', 'again', 'account']) $(id).hidden = true
+  for (const id of ['exports', 'again', 'account', 'yt-account']) $(id).hidden = true
   for (const part of document.querySelectorAll('.stage, .scroll, .strip')) part.inert = true
   const percent = (share) => working(`Making the video, ${Math.round(share * 100)}%`, share)
   try {
     const plan = await call('exportStart', {
       start: timeline.start, end: timeline.end, fadeIn: timeline.fadeIn, fadeOut: timeline.fadeOut,
-      frame: state.framing, gifs: overlays.export()
+      frame: state.framing, gifs: overlays.export(), format: body.dataset.format,
+      camera: { layout: state.layout, px: state.pan.x, py: state.pan.y, x: faceBox.x, y: faceBox.y, w: faceBox.w, h: faceBox.h }
     }, purpose)
     progress = plan.frames ? null : percent
     if (plan.frames) {
-      const painter = new Painter(1080, 1920, { readable: true })
+      const painter = new Painter(...FORMATS[body.dataset.format], { readable: true })
       const shot = { ...scene(), end: plan.start + plan.duration }
       try {
         for (let i = 0; i < plan.frames; i++) {
           painter.draw(state.look, shot, plan.start + i / FPS)
           if (painter.lost) throw new Error('The graphics driver restarted during the export. Try again.')
-          await call('exportFrame', painter.ctx.getImageData(0, 0, 1080, 1920).data)
+          await call('exportFrame', painter.ctx.getImageData(0, 0, painter.canvas.width, painter.canvas.height).data)
           if (i % 5 === 0) percent(i / plan.frames)
         }
       } catch (error) {
         if (!$('cancel').disabled) await call('exportCancel')
         throw error
       } finally {
-        painter.gl.getExtension('WEBGL_lose_context')?.loseContext()
+        painter.free()
       }
       working('Finishing the video')
     }
@@ -576,8 +693,9 @@ async function runExport(purpose, details) {
 }
 let progress = null
 window.bridge.onProgress((share) => progress?.(share))
-window.bridge.onStage((stage) => {
+window.bridge.onStage(({ stage, share }) => {
   progress = null
+  if (stage === 'youtube') return working(`Uploading to YouTube, ${Math.round(share * 100)}%`, share)
   working({ upload: 'Uploading to Instagram', process: 'Instagram is processing the video', publish: 'Publishing' }[stage])
   if (stage === 'publish') $('cancel-row').hidden = true
 })
@@ -591,89 +709,120 @@ $('save').addEventListener('click', guard(async () => {
   if (result) say('Saved to Downloads.', { action: { label: 'Show the file', run: () => call('showFile', result.file) } })
 }))
 
-// ---- Instagram ----
+// ---- Instagram and YouTube ----
 
-function showAccount() {
-  $('account').textContent = state.account ? `@${state.account.username}` : 'Connect Instagram'
-}
-async function loadAccount() {
-  const { account, app } = await call('igAccount')
-  state.account = account
-  state.savedApp = app
-  showAccount()
-}
-
-function askConnect(then = null) {
-  state.afterConnect = then
-  $('app-id').value = state.savedApp?.appId || ''
-  $('app-secret').value = ''
-  $('app-secret').placeholder = state.savedApp ? 'Saved' : ''
-  $('connect-message').textContent = ''
-  $('connect-dialog').showModal()
-}
-$('account').addEventListener('click', guard(async () => {
-  if (!state.account) return askConnect()
-  await call('igDisconnect')
-  await loadAccount()
-  say('Instagram disconnected.')
-}))
-$('open-meta').addEventListener('click', () => call('openLink', 'meta'))
-$('connect-dialog').addEventListener('close', () => call('igCancel'))
-$('connect-form').addEventListener('submit', async (event) => {
-  event.preventDefault()
-  const button = $('connect-go')
-  button.disabled = true
-  button.textContent = 'Waiting for your browser'
-  $('connect-message').textContent = ''
-  try {
-    await call('igConnect', { appId: $('app-id').value, appSecret: $('app-secret').value })
-    await loadAccount()
-    const next = state.afterConnect
-    $('connect-dialog').close()
-    if (next) next()
-    else say(`Connected as @${state.account.username}.`)
-  } catch (error) {
-    if (!error.cancelled) $('connect-message').textContent = error.message
-  } finally {
-    button.disabled = false
-    button.textContent = 'Connect in browser'
+const PLACES = {
+  instagram: {
+    name: 'Instagram', api: 'ig', button: 'account', dialog: 'connect-dialog', form: 'connect-form', go: 'connect-go', message: 'connect-message',
+    id: 'app-id', secret: 'app-secret', purpose: 'post', label: (account) => `@${account.username}`,
+    heading: 'Post to Instagram', action: 'Post now', limit: 2200, done: 'Posted to Instagram.', view: 'View the Reel'
+  },
+  youtube: {
+    name: 'YouTube', api: 'yt', button: 'yt-account', dialog: 'yt-dialog', form: 'yt-form', go: 'yt-go', message: 'yt-message',
+    id: 'yt-id', secret: 'yt-secret', purpose: 'youtube', label: (account) => account.name,
+    heading: 'Upload to YouTube', action: 'Upload now', limit: 5000, done: 'Uploaded to YouTube.', view: 'View the video'
   }
-})
+}
+let target = PLACES.instagram // Where the open post dialog sends the video
 
-function askPost() {
+async function loadAccount(place) {
+  const { account, app } = await call(`${place.api}Account`)
+  place.account = account
+  place.app = app
+  $(place.button).textContent = account ? place.label(account) : `Connect ${place.name}`
+}
+
+function askConnect(place, then = null) {
+  place.next = then
+  $(place.id).value = place.app?.appId || ''
+  $(place.secret).value = ''
+  $(place.secret).placeholder = place.app ? 'Saved' : ''
+  $(place.message).textContent = ''
+  $(place.dialog).showModal()
+}
+$('open-meta').addEventListener('click', () => call('openLink', 'meta'))
+$('open-google').addEventListener('click', () => call('openLink', 'google'))
+
+for (const place of Object.values(PLACES)) {
+  $(place.button).addEventListener('click', guard(async () => {
+    if (!place.account) return askConnect(place)
+    await call(`${place.api}Disconnect`)
+    await loadAccount(place)
+    say(`${place.name} disconnected.`)
+  }))
+  $(place.dialog).addEventListener('close', () => call('cancelConnect'))
+  $(place.form).addEventListener('submit', async (event) => {
+    event.preventDefault()
+    const button = $(place.go)
+    button.disabled = true
+    button.textContent = 'Waiting for your browser'
+    $(place.message).textContent = ''
+    try {
+      await call(`${place.api}Connect`, { appId: $(place.id).value, appSecret: $(place.secret).value })
+      await loadAccount(place)
+      $(place.dialog).close()
+      if (place.next) place.next()
+      else say(`Connected as ${place.label(place.account)}.`)
+    } catch (error) {
+      if (!error.cancelled) $(place.message).textContent = error.message
+    } finally {
+      button.disabled = false
+      button.textContent = 'Connect in browser'
+    }
+  })
+}
+
+function askPost(place) {
+  target = place
   media.pause()
-  const audio = state.clip.kind === 'audio'
-  if (!$('title').value && audio) $('title').value = $('caption').value.trim()
-  $('post-message').textContent = ''
+  if (!$('title').value && state.clip.kind === 'audio') $('title').value = $('caption').value.trim()
+  $('post-title').textContent = place.heading
+  $('post-go').textContent = place.action
+  $('visibility-field').hidden = place !== PLACES.youtube
   noteLength()
   $('post-dialog').showModal()
 }
-const captionLength = () => [$('title').value.trim(), $('description').value.trim()].filter(Boolean).join('\n\n').length
 function noteLength() {
-  const left = 2200 - captionLength()
-  const place = state.clip?.kind === 'audio' ? 'The title is the caption’s first line and names your audio.' : 'The title is the caption’s first line.'
-  $('post-note').textContent = `${place} ${left >= 0 ? `${left.toLocaleString()} characters left.` : `${(-left).toLocaleString()} characters too many.`}`
-  $('post-go').disabled = left < 0
+  const title = $('title').value.trim()
+  const description = $('description').value.trim()
+  const youtube = target === PLACES.youtube
+  $('post-message').textContent = ''
+  // YouTube counts only the description, in bytes; Instagram joins both into one caption.
+  const used = youtube ? new TextEncoder().encode(description).length : [title, description].filter(Boolean).join('\n\n').length
+  const left = target.limit - used
+  const place = youtube ? '' : state.clip?.kind === 'audio' ? 'The title is the caption’s first line and names your audio. ' : 'The title is the caption’s first line. '
+  $('post-note').textContent = `${place}${left >= 0 ? `${left.toLocaleString()} characters left.` : `${(-left).toLocaleString()} characters too many.`}`
+  $('post-go').disabled = left < 0 || (youtube && !title)
 }
 $('title').addEventListener('input', noteLength)
 $('description').addEventListener('input', noteLength)
+function startPost(place) {
+  if (place.account) askPost(place)
+  else askConnect(place, () => askPost(place))
+}
 $('post').addEventListener('click', () => {
   if (timeline.end - timeline.start < 3) return say('Instagram needs Reels to be at least 3 seconds long.', { error: true })
-  if (state.account) askPost()
-  else askConnect(askPost)
+  startPost(PLACES.instagram)
 })
+$('upload').addEventListener('click', () => startPost(PLACES.youtube))
 $('post-form').addEventListener('submit', async (event) => {
   event.preventDefault()
+  const place = target
   const text = `${$('title').value} ${$('description').value}`
-  if ((text.match(/#[^\s#]+/g) || []).length > 30) return ($('post-message').textContent = 'Instagram allows 30 hashtags at most.')
-  if ((text.match(/@[\w.]+/g) || []).length > 20) return ($('post-message').textContent = 'Instagram allows 20 @ mentions at most.')
+  const refuse = (reason) => ($('post-message').textContent = reason)
+  if (place === PLACES.youtube) {
+    if (/[<>]/.test(text)) return refuse('YouTube doesn’t allow < or > in the title or description.')
+  } else {
+    if ((text.match(/#[^\s#]+/g) || []).length > 30) return refuse('Instagram allows 30 hashtags at most.')
+    if ((text.match(/@[\w.]+/g) || []).length > 20) return refuse('Instagram allows 20 @ mentions at most.')
+  }
   $('post-dialog').close()
   try {
-    const result = await runExport('post', { title: $('title').value, description: $('description').value, nameAudio: state.clip.kind === 'audio' })
-    if (result) say('Posted to Instagram.', { action: { label: 'View the Reel', run: () => call('openLink', result.permalink) } })
+    const result = await runExport(place.purpose, { title: $('title').value, description: $('description').value, visibility: $('visibility').value, nameAudio: state.clip.kind === 'audio' })
+    if (result) say(place.done, { action: { label: place.view, run: () => call('openLink', result.permalink) } })
   } catch (error) {
     fail(error)
-    if (error.code === 'login') loadAccount().catch(() => {})
+    if (error.code === 'login') loadAccount(place).catch(() => {})
   }
 })
 
@@ -774,4 +923,4 @@ try {
 showHint()
 requestAnimationFrame(tick)
 loadSources().catch(fail)
-loadAccount().catch(fail)
+for (const place of Object.values(PLACES)) loadAccount(place).catch(fail)
